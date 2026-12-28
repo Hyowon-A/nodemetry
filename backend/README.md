@@ -8,6 +8,7 @@ WebSocket/STOMP.
 ## Requirements
 
 - Java 21
+- Zsh for `./run-local.sh`
 - PostgreSQL
 - Maven wrapper included as `./mvnw`
 - MQTT broker when `MQTT_ENABLED=true`
@@ -96,14 +97,12 @@ GET   /api/v1/metrics/ingestion
 ```
 
 REST reads are public. Write methods require `X-API-Key: $HTTP_API_WRITE_TOKEN`;
-leave the token unset or rotate it to freeze HTTP writes.
+leave the token unset to disable HTTP writes. Rotation invalidates the previous token.
 
 ## API Documentation
 
 - Swagger UI: `http://localhost:8080/swagger-ui.html`
 - OpenAPI JSON: `http://localhost:8080/v3/api-docs`
-- Deployed Swagger UI: `https://nodemetry.onrender.com/swagger-ui.html`
-- Deployed OpenAPI JSON: `https://nodemetry.onrender.com/v3/api-docs`
 
 Export the OpenAPI document for Postman or other API tooling:
 
@@ -189,13 +188,24 @@ The ingest service uses an in-memory queue and drains up to
 batch, checks the database for existing message IDs, then writes new rows in a
 transaction. Counters distinguish saved rows from duplicate events.
 
+## Virtual Run Counters
+
+`RunRegistry` counts saved rows by `runId` in PostgreSQL. It estimates duplicates
+as the excess of locally processed events over saved rows, with a minimum of zero.
+The end request can set `totalReceived` from simulator statistics. If the saved
+or duplicate counts change, a subsequent flush writes their sum back as
+`totalReceived`. The default reconciliation window is 15 seconds after run end.
+
+See the [two-instance investigation](../docs/run-metrics-phantom-duplicates.md)
+for the original discrepancy and the limits of these counters.
+
 ## Node Health Handling
 
 Telemetry updates a node's battery, RSSI, firmware version, status, and
 `last_seen_at`. Status messages can mark nodes online or offline. A scheduled
 status task marks stale nodes offline and broadcasts status changes.
 
-## Production Notes
+## Deployment Considerations
 
 - The Docker image activates `SPRING_PROFILES_ACTIVE=prod`.
 - Writable HTTP API calls require `X-API-Key: $HTTP_API_WRITE_TOKEN`.
