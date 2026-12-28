@@ -1,41 +1,109 @@
 # Nodemetry
 
-Nodemetry is an MQTT-based IoT telemetry platform for physical ESP32 sensor
-nodes and virtual load-test nodes. The Spring Boot backend ingests telemetry
-over MQTT/TLS, validates message identifiers, handles QoS 1 redelivery
-idempotently with unique `messageId` values, persists readings in PostgreSQL,
-tracks node health and run-level ingestion metrics, and broadcasts live updates
-over WebSocket/STOMP to a SvelteKit dashboard.
+Nodemetry collects sensor readings from ESP32 devices over MQTT, stores them in PostgreSQL and streams updates to a SvelteKit dashboard. A Python simulator publishes the same message format so you can test the full ingestion path without hardware.
 
-The project is designed to demonstrate production-oriented backend ingestion,
-real-time UI updates, load-test tooling, and practical bottleneck analysis for
-IoT telemetry systems. In measured load tests it sustains 250 virtual nodes at
-~50 msg/s with 99.8% MQTT delivery and 100% persistence; see
-[Load-Test Results](#load-test-results).
+[Architecture](#architecture) · [Load tests](#load-tests) · [Run locally](#run-locally) · [Component guides](#component-guides)
 
-## Links
+In a 10-minute test with **250 virtual nodes**, the backend handled **49.9 messages/s**. MQTT delivery reached 99.8% and the backend stored every unique reading it received. In a separate test, **1,161 repeated deliveries** produced **zero duplicate rows**.
 
-- [Live demo](https://nodemetry.vercel.app)
-- [Backend API docs](https://nodemetry.onrender.com/swagger-ui.html)
+![Physical sensor readings and node health in the Nodemetry dashboard](docs/screenshots/dashboard.png)
 
-## Contributors
+## Architecture
 
-- [Hyowon Ahn](https://github.com/Hyowon-A) - backend, database, simulator, load testing, dashboard integration
-- [Jaehee Kim](https://github.com/jaeheewritescode) - ESP32 node 001, sensor integration and hardware experiments
-- [Sungmin Cho](https://github.com/sungmincho207) - ESP32 node 002, sensor integration and hardware experiments
+```mermaid
+flowchart TD
+    A[ESP32 sensors] -->|MQTT over TLS| B[MQTT broker]
+    C[Python simulator] -->|MQTT over TLS| B
+    B -->|Telemetry and status| D[Spring Boot subscriber]
+    D -->|Telemetry| E[In-memory queue]
+    E --> F[Batch validation and deduplication]
+    F -->|Readings and node health| G[(PostgreSQL)]
+    F -->|WebSocket / STOMP| H[SvelteKit dashboard]
+    G --> I[Spring Boot REST API]
+    I -->|History and run metrics| H
+```
 
-## Screenshots
+The backend subscribes to `nodemetry/+/telemetry` and `nodemetry/+/status`. It ignores retained messages and queues incoming telemetry for periodic batch writes. The dashboard loads recent history over REST and subscribes to live updates over STOMP.
 
-| View                         | Screenshot                                                        |
-| ---------------------------- | ----------------------------------------------------------------- |
-| Live physical-node dashboard | <img src="docs/screenshots/dashboard.png" width="100%" />         |
-| Ingestion metrics panel      | <img src="docs/screenshots/ingestion-metrics.png" width="100%" /> |
-| Load-test results            | <img src="docs/screenshots/load-test-results.png" width="100%" /> |
+### How the backend handles duplicates
 
-## Documentation
+MQTT QoS 1 allows redelivery. Each reading carries a `messageId` that stays the same across retries. The backend skips IDs it has already stored and counts them as duplicates. A PostgreSQL uniqueness constraint on `sensor_readings` prevents a second row for the same ID.
 
-Component-specific setup, configuration, and operational details live in the
-component READMEs:
+A separate `runId` groups readings for analysis. Virtual nodes share one run ID per test, so the dashboard can report results across the whole simulation.
+
+## Load tests
+
+Each virtual node published once every five seconds at QoS 1. The nodes shared **10 MQTT connections**. The table uses backend run metrics.
+
+| Scenario           | Nodes | Duration | Delivery | Persistence | Throughput |
+| ------------------ | ----- | -------- | -------- | ----------- | ---------- |
+| Baseline           | 100   | 5 min    | 99.7%    | 100.0%      | 19.9 msg/s |
+| 20% duplicate rate | 100   | 5 min    | 99.8%    | 100.0%      | 16.1 msg/s |
+| Sustained load   | 250   | 10 min   | 99.8%    | 100.0%      | 49.9 msg/s |
+| Higher load         | 300   | 5 min    | 99.6%    | 94.8%       | 56.6 msg/s |
+
+**Delivery and persistence measure different stages.** Delivery tracks messages reaching the backend. Persistence tracks how many unique received readings reached PostgreSQL. A persistence rate of 100% therefore applies only to readings the backend received.
+
+At 300 nodes, delivery remained at 99.6% while persistence fell to 94.8%. The gap points to a problem after receipt. These measurements alone cannot isolate the cause within the queue, batch processing or database writes.
+
+The duplicate test deliberately reused message IDs. The backend identified 1,161 repeated deliveries (19.4% of received messages) and stored no duplicate rows.
+
+[View ingestion metrics](docs/screenshots/ingestion-metrics.png) · [View load-test results](docs/screenshots/load-test-results.png)
+
+## Run locally
+
+You need Java 21, PostgreSQL, an MQTT broker with TLS, Node.js 20, npm and Python 3. Start each component in a separate terminal from the repository root.
+
+### 1. Configure the services
+
+Copy each template once on a fresh checkout. Keep credentials in the local `.env` files.
+
+```bash
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
+cp simulator/.env.example simulator/.env
+```
+
+- **Backend** — Set `DB_URL` to the JDBC URL of your PostgreSQL database and supply `DB_USERNAME` and `DB_PASSWORD`. Set `MQTT_ENABLED=true`, configure the broker host, port, credentials and client ID, and allow `http://localhost:5173` in `FRONTEND_ALLOWED_ORIGINS`.
+- **Frontend** — Set `PUBLIC_API_BASE=http://localhost:8080`, `PUBLIC_WS_URL=ws://localhost:8080/ws` and `PUBLIC_USE_MOCK=false`.
+- **Simulator** — Use the same broker and TLS port as the backend. Set `MQTT_TLS=true` and `BACKEND_API_BASE=http://localhost:8080`. If the backend uses `HTTP_API_WRITE_TOKEN`, copy its value to the simulator’s `BACKEND_API_WRITE_TOKEN` and the frontend’s server-side `HTTP_API_WRITE_TOKEN`.
+
+### 2. Start the backend
+
+```bash
+cd backend
+./run-local.sh
+```
+
+### 3. Start the dashboard
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+### 4. Send simulated readings
+
+```bash
+cd simulator
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install "paho-mqtt>=2.0" python-dotenv
+python simulator.py --nodes 5 --interval 5 --qos 1 --duration 60
+```
+
+Open [Load Tester](http://localhost:5173/load-tester) to inspect the virtual run. The [main dashboard](http://localhost:5173/) focuses on physical devices and filters out virtual nodes by default.
+
+### Repeat the 250-node workload
+
+With the simulator environment active, run the following against a broker you control or have permission to load-test. Throughput depends on the broker, network, backend and database configuration.
+
+```bash
+python simulator.py --nodes 250 --interval 5 --qos 1 --shared --connections 10 --duration 600
+```
+
+## Component guides
 
 - [Backend README](backend/README.md)
 - [Frontend README](frontend/README.md)
@@ -43,159 +111,8 @@ component READMEs:
 - [Physical node 001 README](hardware/esp32-node-001-jaehee/README.md)
 - [Physical node 002 README](hardware/esp32-node-002-sungmin/README.md)
 
-Additional notes:
+## Contributors
 
-- [Run-metrics phantom duplicates](docs/run-metrics-phantom-duplicates.md)
-
-## Architecture
-
-```mermaid
-flowchart LR
-    ESP32[Physical ESP32 nodes] -->|MQTT/TLS QoS 1| Broker[MQTT broker]
-    Sim[Python simulator<br/>virtual nodes] -->|MQTT/TLS QoS 0/1/2| Broker
-    Broker -->|nodemetry/+/telemetry<br/>nodemetry/+/status| Backend[Spring Boot backend]
-    Backend -->|batch insert<br/>idempotent messageId| DB[(PostgreSQL)]
-    Backend -->|STOMP topics| WS[WebSocket /ws]
-    WS --> Frontend[SvelteKit dashboard]
-    Frontend -->|REST bootstrap and polling| Backend
-```
-
-## Data Flow
-
-1. A physical ESP32 node or virtual simulator node publishes telemetry to
-   `nodemetry/{nodeId}/telemetry`.
-2. Nodes also publish retained status messages to `nodemetry/{nodeId}/status`;
-   the simulator sets Last Will messages for unclean disconnect detection.
-3. The backend MQTT subscriber receives messages from the broker and forwards
-   telemetry into an in-memory batch queue.
-4. The batch ingest service validates required fields and safe identifier
-   formats before database work begins.
-5. Unique readings are inserted into `sensor_readings`; duplicate `messageId`
-   values are counted and rejected.
-6. Node health is updated in `nodes`.
-7. Virtual load-test runs are tracked as aggregate runs, while physical nodes are
-   tracked per `(runId, nodeId)` in `physical_node_runs`.
-8. Stored readings and node-status changes are broadcast over STOMP topics.
-9. The dashboard bootstraps current state over REST, then keeps itself current
-   through WebSocket updates and metric polling.
-
-## Main Engineering Features
-
-- MQTT/TLS telemetry ingestion with QoS 1 duplicate tolerance.
-- Idempotent persistence using globally unique `messageId` values.
-- Batched database writes with queue capacity and batch-size tuning.
-- PostgreSQL-backed node, reading, virtual-run, and physical-run state.
-- Per-node physical-run metrics and aggregate virtual load-test metrics.
-- STOMP over WebSocket for live readings, node status, and latest-node updates.
-- SvelteKit dashboard with physical-node charts and production
-  load-test views.
-- Python simulator for load testing and duplicate-delivery checks.
-- HTTP writes use a small shared-token gate; reads stay public.
-
-## Load-Test Results
-
-Representative QoS 1 runs (shared mode, 10 MQTT connections, 5-second publish
-interval per node), measured by backend run metrics rather than simulator-side
-counters:
-
-| Scenario           | Nodes | Duration | Delivery | Persistence | Throughput |
-| ------------------ | ----- | -------- | -------- | ----------- | ---------- |
-| Baseline           | 100   | 5 min    | 99.7%    | 100.0%      | 19.9 msg/s |
-| 20% duplicate rate | 100   | 5 min    | 99.8%    | 100.0%      | 16.1 msg/s |
-| Stable benchmark   | 250   | 10 min   | 99.8%    | 100.0%      | 49.9 msg/s |
-| Saturation         | 300   | 5 min    | 99.6%    | 94.8%       | 56.6 msg/s |
-
-Key takeaways:
-
-- The stable range holds 250 nodes at ~50 msg/s with 100% persistence over
-  10-minute runs.
-- At 300 nodes, MQTT delivery stays at 99.6% while persistence drops to 94.8%:
-  the bottleneck is the database write path, not broker delivery.
-- The forced duplicate-delivery run rejected all 1,161 repeated `messageId`
-  deliveries (19.4% of received) with zero duplicate rows persisted.
-- QoS 0 and QoS 1 showed equivalent delivery at the 100-node baseline, so QoS 1
-  redelivery cost is negligible at that scale.
-
-## Tech Stack
-
-| Layer      | Technology                                                              |
-| ---------- | ----------------------------------------------------------------------- |
-| Backend    | Java 21, Spring Boot 4.1, Spring MVC, Spring Data JPA, Spring WebSocket |
-| Database   | PostgreSQL in production, H2 for tests                                  |
-| Messaging  | MQTT/TLS, paho-mqtt for simulator, Eclipse Paho client for backend      |
-| Frontend   | SvelteKit 2, Svelte 5, Vite, STOMP over WebSocket                       |
-| Simulator  | Python 3, paho-mqtt 2.x                                                 |
-| Build/test | Maven wrapper, npm, Python stdlib compile checks                        |
-
-## Repository Structure
-
-```text
-nodemetry/
-├── backend/       Spring Boot MQTT ingest, REST API, WebSocket, persistence
-├── frontend/      SvelteKit dashboard and dev-only simulator control endpoint
-├── hardware/      ESP32 firmware, wiring, and physical-node test notes
-├── simulator/     Python virtual MQTT node load generator
-├── docs/          Supporting notes and screenshots
-└── README.md      Project overview
-```
-
-## Quick Start
-
-See the component READMEs for local setup, required environment variables, and
-run commands.
-
-## Message and Run Identifiers
-
-`messageId` identifies a single telemetry reading. It must be unique for each
-unique reading. The backend rejects repeated `messageId` values so MQTT QoS 1
-redelivery and intentional duplicate tests do not create duplicate database
-rows.
-
-`runId` groups readings into a run. Physical nodes can emit a `runId` in their
-telemetry and are tracked per node and per run. Virtual simulator nodes share a
-load-test `runId` so the dashboard can present aggregate run results.
-
-## QoS 1 Duplicate Handling
-
-MQTT QoS 1 guarantees at-least-once delivery, not exactly-once persistence. A
-publisher or broker may redeliver a message. Nodemetry treats duplicate
-`messageId` values as repeated deliveries:
-
-- First unique `messageId`: inserted into `sensor_readings`.
-- Repeated `messageId`: counted as a duplicate and skipped.
-- Metrics reconcile saved rows against duplicate events so persisted data is the
-  source of truth.
-
-## Physical Versus Virtual Nodes
-
-Physical nodes are monitored individually. Their status, latest reading, history,
-and run metrics are shown in the main dashboard.
-
-Virtual nodes use the default `vnode-*` prefix and are primarily used for load
-testing. They are hidden from the main live dashboard by default and summarized
-as load-test runs.
-
-## Testing
-
-See the component READMEs for test and build commands.
-
-## Deployment Overview
-
-Production should provide PostgreSQL credentials, broker credentials, frontend
-origin allowlists, and public frontend API/WebSocket URLs through a secret store
-or platform environment variables.
-
-## Limitations
-
-- REST reads and WebSocket access are unauthenticated.
-- Hibernate uses `ddl-auto=update`; managed migrations are recommended before
-  long-term production use.
-- The persistence path needs further tuning above the stable benchmark range.
-
-## Future Improvements
-
-- Add authentication or gateway protection for public REST/WebSocket access.
-- Replace `ddl-auto=update` with managed migrations.
-- Tune batch insert behavior, database indexes, and connection pooling for the
-  300-node saturation case.
-- Add automated end-to-end tests for MQTT ingest through dashboard rendering.
+- [Hyowon Ahn](https://github.com/Hyowon-A) - backend, database, simulator, load testing, dashboard integration
+- [Jaehee Kim](https://github.com/jaeheewritescode) - ESP32 node 001, sensor integration and hardware experiments
+- [Sungmin Cho](https://github.com/sungmincho207) - ESP32 node 002, sensor integration and hardware experiments
