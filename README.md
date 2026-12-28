@@ -4,7 +4,7 @@ Nodemetry collects sensor readings from ESP32 devices over MQTT, stores them in 
 
 [Architecture](#architecture) · [Load tests](#load-tests) · [Run locally](#run-locally) · [Component guides](#component-guides)
 
-In a 10-minute test with **250 virtual nodes**, Nodemetry saved **49.9 readings per second**. A separate test deliberately reused message IDs. The run reported **1,161 duplicates** with **zero duplicate rows** in PostgreSQL.
+In a 10-minute test with **250 virtual nodes**, Nodemetry saved **49.9 readings per second**, about **99.8%** of the 50 per second expected. A separate test deliberately reused message IDs. The run reported **1,161 duplicates** with **zero duplicate rows** in PostgreSQL.
 
 ![Physical sensor readings and node health in the Nodemetry dashboard](docs/screenshots/dashboard.png)
 
@@ -13,6 +13,8 @@ In a 10-minute test with **250 virtual nodes**, Nodemetry saved **49.9 readings 
 ![ESP32 sensors and a Python simulator publish via MQTT to Spring Boot, which stores readings in PostgreSQL and serves the SvelteKit dashboard.](docs/images/system-architecture.drawio.svg)
 
 The backend subscribes to `nodemetry/+/telemetry` and `nodemetry/+/status`. It ignores retained messages and queues incoming telemetry for periodic batch writes. The dashboard loads recent history over REST and subscribes to live updates over STOMP.
+
+The project was deployed with the backend as a Docker container on Render, the dashboard on Vercel, PostgreSQL on Supabase and HiveMQ Cloud as the MQTT broker. This README covers running it locally.
 
 ### How the backend handles duplicates
 
@@ -43,7 +45,7 @@ In one run, the dashboard showed 141 saved readings and 95 duplicates. PostgreSQ
 
 ## Limitations
 
-- The backend buffers telemetry in memory. A crash can lose readings awaiting a write.
+- The backend buffers telemetry in memory and does not retry failed batches. A crash or failed database write can lose readings.
 - Sharing 10 connections across 250 nodes tests message volume, not 250 independent client connections.
 - At run end, the simulator can supply its local queued count as `totalReceived`. Later reconciliation can change it. A reported 100% persistence rate cannot establish end-to-end delivery. See [how the counters work](simulator/README.md#simulator-metric-definitions).
 
@@ -110,6 +112,6 @@ python simulator.py --nodes 250 --interval 5 --qos 1 --shared --connections 10 -
 
 ## Contributors
 
-- [Hyowon Ahn](https://github.com/Hyowon-A) - backend, database, simulator, load testing, dashboard integration
+- [Hyowon Ahn](https://github.com/Hyowon-A) - team lead, backend, database, simulator, load testing, dashboard integration
 - [Jaehee Kim](https://github.com/jaeheewritescode) - ESP32 node 001, sensor integration and hardware experiments
 - [Sungmin Cho](https://github.com/sungmincho207) - ESP32 node 002, sensor integration and hardware experiments

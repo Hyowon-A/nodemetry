@@ -33,7 +33,7 @@ Use `.env.example` as the template for `frontend/.env`:
 ```text
 PUBLIC_API_BASE=http://localhost:8080
 PUBLIC_WS_URL=ws://localhost:8080/ws
-PUBLIC_INCLUDE_VNODES=true
+PUBLIC_INCLUDE_VNODES=false
 PUBLIC_USE_MOCK=false
 HTTP_API_WRITE_TOKEN=change-me
 ```
