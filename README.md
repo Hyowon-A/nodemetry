@@ -12,8 +12,6 @@ In a 10-minute test with **250 virtual nodes**, the backend handled **49.9 messa
 
 ![ESP32 sensors and a Python simulator publish via MQTT to Spring Boot, which stores readings in PostgreSQL and serves the SvelteKit dashboard.](docs/images/system-architecture.drawio.svg)
 
-[Draw.io source](docs/images/system-architecture.drawio)
-
 The backend subscribes to `nodemetry/+/telemetry` and `nodemetry/+/status`. It ignores retained messages and queues incoming telemetry for periodic batch writes. The dashboard loads recent history over REST and subscribes to live updates over STOMP.
 
 ### How the backend handles duplicates
