@@ -74,10 +74,18 @@ When a run is selected for a node, charts use the run-scoped history endpoint.
 `/load-tester` is available in production as a read-only view. It shows virtual
 node topology and run history.
 
+For development controls, follow the [simulator setup](../simulator/README.md#requirements)
+first. The server looks for `simulator/venv/bin/python` and falls back to
+`python3` on its own PATH. Set the server-side `HTTP_API_WRITE_TOKEN` to match
+the backend for run registration.
+
 In development, the page also shows simulator controls. Those controls call
 `/api/simulator`, which spawns the Python simulator from `../simulator`, waits
 for MQTT warmup, registers a backend run, then releases telemetry. This keeps
 connection warmup out of measured run duration.
+
+The dashboard uses the run API’s reported totals. See the [metric definitions](../simulator/README.md#simulator-metric-definitions)
+before interpreting delivery and persistence percentages.
 
 ## WebSocket/STOMP Integration
 
@@ -102,7 +110,7 @@ pipeline and treats the backend as the source of truth. The load-test page can
 display persisted run results from the backend even when simulator controls are
 not available.
 
-## Production Deployment Notes
+## Deployment Considerations
 
 - Set `PUBLIC_API_BASE` to the deployed backend HTTP base URL.
 - Set `PUBLIC_WS_URL` to the deployed backend WebSocket URL.

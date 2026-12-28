@@ -10,17 +10,16 @@ ingest, idempotency, and dashboard behavior to be tested without hardware.
 - `paho-mqtt>=2.0`
 - `python-dotenv`
 
-If using the existing virtual environment:
+From `simulator/`, create the environment once. The frontend development
+server looks for this exact directory when starting a simulation.
 
 ```bash
+python3 -m venv venv
 source venv/bin/activate
+python -m pip install "paho-mqtt>=2.0" python-dotenv
 ```
 
-Otherwise install dependencies in your preferred environment:
-
-```bash
-pip install "paho-mqtt>=2.0" python-dotenv
-```
+In later sessions, run `source venv/bin/activate` before using the CLI.
 
 ## Environment Variables
 
@@ -38,7 +37,9 @@ BACKEND_API_BASE
 BACKEND_API_WRITE_TOKEN
 ```
 
-CLI flags override environment variables.
+For the broker address, `--broker` takes precedence over `MQTT_BROKER`, then
+`MQTT_HOST`, then `localhost`. The template sets both variables to `localhost`.
+Update `MQTT_BROKER` or remove it before relying on `MQTT_HOST`.
 Normal CLI runs register and end a virtual run through `BACKEND_API_BASE`
 (`http://localhost:8080` by default), so the run appears in backend run metrics.
 If the backend has `HTTP_API_WRITE_TOKEN` set, set `BACKEND_API_WRITE_TOKEN` to
@@ -197,17 +198,21 @@ The simulator reports local publish-call counters:
 - `failures`: publish calls rejected by the local MQTT client.
 - `queued_rate`: local queued publish calls per second.
 
-These are simulator-side counters. They are not backend delivery or persistence
-metrics. Backend delivery and persistence must be measured from backend run
-metrics:
+A queued publish can still fail to reach the subscriber. When the CLI ends
+a run, it sends `total_queued` as `totalReceived`. The frontend controls can
+also send a count parsed from the simulator log. During reconciliation,
+the backend can replace that value with the sum of saved and duplicate counts.
 
-- Expected: configured number of expected messages.
-- Received: messages accepted by the backend.
-- Duplicates: repeated `messageId` values rejected.
-- Unique received: `received - duplicates`.
-- Saved: unique messages persisted successfully.
-- Delivery percentage: `received / expected`.
-- Persistence percentage: `saved / unique received`.
+| Dashboard metric | Calculation |
+| --- | --- |
+| Expected | Node count × elapsed seconds ÷ publish interval in seconds, rounded down |
+| Delivery | 100 × totalReceived ÷ expected |
+| Persistence | 100 × totalSaved ÷ (totalReceived − duplicatesSkipped) |
+| Throughput | totalSaved ÷ elapsed seconds for a completed run |
+
+The dashboard omits percentages with a zero denominator. If reconciliation
+sets `totalReceived` to saved rows plus duplicates, persistence is 100% by
+construction whenever at least one row was saved.
 
 ## Limitations of Shared Mode
 
@@ -219,12 +224,10 @@ metrics:
 
 ## Interpreting Results
 
-Compare simulator expected rate with backend metrics, not only simulator queued
-rate. A successful run should show high backend receipt, low unexpected
-duplicates, and high persistence percentage. If MQTT receipt remains high while
-saved rows fall behind, the bottleneck is likely in database persistence,
-transaction cost, indexing, or batch sizing rather than broker delivery.
+Allow the backend’s reconciliation window to pass (15 seconds by default)
+before comparing results. Compare saved rows per second across equivalent
+workloads. To measure delivery independently, compare publisher message IDs
+with subscriber observations and stored rows. The dashboard alone cannot
+identify the cause of a shortfall.
 
-Representative measured runs for the baseline, duplicate-rate, benchmark, and
-saturation scenarios are summarized in the root README's
-[Load-Test Results](../README.md#load-test-results) section.
+See the [historical load tests](../README.md#load-tests).
